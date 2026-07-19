@@ -1,0 +1,10 @@
+# Python virtual environment
+venv/
+
+# Local CUDA binaries
+libs/
+*.dll
+
+# Python cache files
+__pycache__/
+*.pyc
