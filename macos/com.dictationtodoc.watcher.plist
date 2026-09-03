@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+    launchd LaunchAgent for dictate_to_doc.py (macOS only).
+
+    Install:
+        1. Edit the two REPLACE_WITH_PROJECT_PATH placeholders below to the
+           absolute path of this repo on disk (e.g. /Users/you/dictation-to-doc).
+        2. Copy this file into ~/Library/LaunchAgents/
+               cp macos/com.dictationtodoc.watcher.plist ~/Library/LaunchAgents/
+        3. Load it:
+               launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.dictationtodoc.watcher.plist
+        4. Check status:
+               launchctl print gui/$(id -u)/com.dictationtodoc.watcher
+
+    Uninstall:
+        launchctl bootout gui/$(id -u)/com.dictationtodoc.watcher
+        rm ~/Library/LaunchAgents/com.dictationtodoc.watcher.plist
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.dictationtodoc.watcher</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>REPLACE_WITH_PROJECT_PATH/venv/bin/python3</string>
+        <string>REPLACE_WITH_PROJECT_PATH/dictate_to_doc.py</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>REPLACE_WITH_PROJECT_PATH</string>
+
+    <!-- Start automatically when you log in -->
+    <key>RunAtLoad</key>
+    <true/>
+
+    <!-- Always restart if the process exits for any reason (crash, uncaught
+         exception, killed, etc.) - this script is meant to run forever. -->
+    <key>KeepAlive</key>
+    <true/>
+
+    <!-- Minimum seconds between restart attempts, to avoid a tight crash loop
+         if something is persistently broken (e.g. missing venv). -->
+    <key>ThrottleInterval</key>
+    <integer>15</integer>
+
+    <key>StandardOutPath</key>
+    <string>REPLACE_WITH_PROJECT_PATH/logs/watcher.out.log</string>
+
+    <key>StandardErrorPath</key>
+    <string>REPLACE_WITH_PROJECT_PATH/logs/watcher.err.log</string>
+</dict>
+</plist>

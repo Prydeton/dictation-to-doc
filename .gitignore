@@ -8,3 +8,9 @@ libs/
 # Python cache files
 __pycache__/
 *.pyc
+
+# Machine-specific input/output folder paths
+config.py
+
+# Runtime data (logs may contain patient info)
+logs/

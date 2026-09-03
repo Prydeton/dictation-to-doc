@@ -1,13 +1,17 @@
 import os
 import platform
 import ctypes
+import logging
+
+logger = logging.getLogger("dictate_to_doc")
+
 
 def get_device_config():
     """Handles OS detection and injects Windows GPU bypasses if necessary."""
     current_os = platform.system()
 
     if current_os == "Windows":
-        print("[System] Windows detected. Applying NVIDIA GPU bypass...")
+        logger.info("Windows detected. Applying NVIDIA GPU bypass...")
         dll_folder = os.path.abspath("libs")
         if os.path.exists(dll_folder):
             os.environ["PATH"] = dll_folder + os.pathsep + os.environ.get("PATH", "")
@@ -16,13 +20,14 @@ def get_device_config():
             try:
                 ctypes.CDLL(os.path.join(dll_folder, "zlibwapi.dll"))
                 ctypes.CDLL(os.path.join(dll_folder, "cudnn_ops_infer64_8.dll"))
-            except OSError as e:
-                print(f"\n[!] PRE-LOAD FAILED: {e}")
-        
+            except OSError:
+                logger.exception("Failed to preload CUDA/cuDNN DLLs; falling back to CPU")
+                return "cpu", "float32"
+
         return "cuda", "int8"
 
     elif current_os == "Darwin":
-        print("[System] macOS detected. Routing to Apple Silicon CPU...")
+        logger.info("macOS detected. Routing to Apple Silicon CPU...")
         return "cpu", "float32"
 
     else:
