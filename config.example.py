@@ -16,3 +16,6 @@
 
 INPUT_DIRECTORY = "/path/to/inputs"
 OUTPUT_DIRECTORY = "/path/to/outputs"
+
+# Optional: where processed .wav/.wav.xml pairs are moved (default: ./archive)
+# ARCHIVE_DIRECTORY = "/path/to/archive"

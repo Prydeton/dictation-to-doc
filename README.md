@@ -12,12 +12,41 @@ py -3.11 -m venv venv
 
 **LLM Model:** Make sure your target model is pulled and ready:
 ```powershell
-ollama run llama3
+ollama pull gpt-oss:20b
 ```
 
 ## Configuration
 
-By default, dictation files are watched/written in the repo-relative `inputs/`/`outputs/` folders. To use folders anywhere else on disk (e.g. a shared drive), copy [config.example.py](config.example.py) to `config.py` and set `INPUT_DIRECTORY`/`OUTPUT_DIRECTORY` to absolute paths. `config.py` is gitignored, so each machine can point at its own folders without touching tracked code.
+By default, dictation files are watched/written in the repo-relative `inputs/`/`outputs/`/`archive/` folders. To use folders anywhere else on disk (e.g. a shared drive), copy [config.example.py](config.example.py) to `config.py` and set `INPUT_DIRECTORY`/`OUTPUT_DIRECTORY` (and optionally `ARCHIVE_DIRECTORY`) to absolute paths. `config.py` is gitignored, so each machine can point at its own folders without touching tracked code.
+
+## How it works
+
+DSS Player Pro saves each dictation as a pair: `A.wav` and its sidecar `A.wav.xml`. As soon as **both** files of a pair are in `inputs/` (in either order, copied or moved in), the script:
+
+1. Transcribes `A.wav` with Whisper, primed with the terms in [vocabulary.txt](vocabulary.txt) (drug names, tests, referrers - edit freely; changes apply to the next dictation without a restart).
+2. Takes the patient name from the XML `<optional_header><comment>` field, falling back to asking the local model to find it in the transcript if that field is blank.
+3. Edits the transcript into a finished letter with a local Ollama model (`gpt-oss:20b` by default, downloaded automatically on first start): applies dictated typist instructions, fixes grammar and obvious mis-hearings, and lays it out in paragraphs - without adding or changing clinical content. If the model is unavailable, the raw transcript is written with basic formatting instead (see `transcript_formatter.py`).
+4. Writes the letter to `outputs/<Patient_Name>_<YYYYMMDD_HHMMSS>.txt` and a review report next to it, `<Patient_Name>_<YYYYMMDD_HHMMSS>-report.txt` (see below).
+5. Moves the original `A.wav` and `A.wav.xml` into `archive/`, keeping their names (adding ` (2)`, ` (3)`... if that name was archived before).
+6. Fills in the empty `<transcription_completed>` timestamp in the archived XML. Only that element is touched - the rest of the file stays byte-for-byte identical, and if the element is missing or already filled in the file is left alone. Set `MARK_TRANSCRIPTION_COMPLETED = False` at the top of `dictate_to_doc.py` to never modify the XML.
+
+Pairs already sitting in `inputs/` when the script starts are processed straight away. Nothing is ever overwritten in `outputs/` or `archive/`, and if processing fails the original files are left in `inputs/`.
+
+### Review report
+
+Every letter gets a `-report.txt`. Its STATUS line is either `REVIEW CAREFULLY` (with the reasons) or `No automatic concerns found`. The checks are plain text comparisons between the raw transcript and the letter - no model involved - covering:
+
+1. Numbers, measurements and doses (number words count as digits, so "six six" -> "6/6" is fine)
+2. Left / right / bilateral mentions
+3. Negations (no, not, nil, without, denies...)
+4. Medical terms from `vocabulary.txt` that appear in only one of the two
+5. Changes the model itself said it was unsure about
+6. Every wording change, and how much of the dictation was reworded
+7. The raw transcript, exactly as Whisper heard it
+
+The checks catch common editing errors; they can't confirm a letter is clinically correct, so every letter still needs reading before it's sent.
+
+To change the model, edit `OLLAMA_MODEL_NAME` at the top of `dictate_to_doc.py`; set `EDIT_LETTER_WITH_OLLAMA = False` to skip editing.
 
 ## Install (Windows)
 
@@ -40,7 +69,7 @@ The `libs/` folder (bundled CUDA/cuDNN DLLs) is Windows-only and is ignored auto
 # Install Ollama (native Apple Silicon app, GPU-accelerated via Metal)
 brew install ollama
 ollama serve &        # or launch the Ollama.app from Applications
-ollama pull llama3
+ollama pull gpt-oss:20b
 
 # Create a fresh virtual environment (any Python 3.9-3.12 works)
 python3 -m venv venv

@@ -1,0 +1,84 @@
+# Words Whisper should expect, and medical terms the review report tracks.
+#
+# One term per line; anything after "#" is ignored. Add your regular
+# referrers' names, local drug brands, and any word Whisper keeps mishearing.
+#
+# Whisper only reads roughly the first 150 words of this list as a hint, so
+# keep the most important terms near the TOP. The review report checks every
+# term in the file, however long it gets.
+
+# --- Referrers / colleagues (add your own) ---
+
+# --- Glaucoma ---
+glaucoma
+intraocular pressure
+IOP
+OCT
+RNFL
+retinal nerve fibre layer
+GPA
+visual field
+Humphrey
+cup-to-disc ratio
+optic disc
+gonioscopy
+pachymetry
+SLT
+trabeculectomy
+latanoprost
+Xalatan
+Xalacom
+bimatoprost
+Lumigan
+Ganfort
+travoprost
+Travatan
+timolol
+brimonidine
+Alphagan
+Combigan
+dorzolamide
+Cosopt
+brinzolamide
+Azopt
+Simbrinza
+Vyzulta
+nocte
+mane
+
+# --- Retina ---
+macula
+macular degeneration
+AMD
+diabetic retinopathy
+maculopathy
+epiretinal membrane
+retinal detachment
+vitreous
+vitrectomy
+anti-VEGF
+aflibercept
+Eylea
+faricimab
+Vabysmo
+ranibizumab
+Lucentis
+bevacizumab
+Avastin
+
+# --- Cataract / anterior segment ---
+cataract
+phacoemulsification
+intraocular lens
+posterior capsule opacification
+YAG capsulotomy
+keratoconus
+blepharitis
+meibomian gland dysfunction
+uveitis
+iritis
+prednisolone
+Pred Forte
+FML
+Maxidex
+chloramphenicol
