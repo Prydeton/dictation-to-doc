@@ -27,8 +27,8 @@ def get_device_config():
         return "cuda", "int8"
 
     elif current_os == "Darwin":
-        logger.info("macOS detected. Routing to Apple Silicon CPU...")
-        return "cpu", "float32"
+        logger.info("macOS detected. Routing to Apple Silicon CPU (int8)...")
+        return "cpu", "int8"
 
     else:
         return "cpu", "float32"

@@ -108,11 +108,12 @@ def edit_letter(transcript, metadata, patient_name, *, api_base_url, model_name,
     payload = {
         "model": model_name,
         "stream": False,
+        "think": False,
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": build_user_prompt(transcript, metadata, patient_name)},
         ],
-        "options": {"temperature": 0, "num_ctx": 16384},
+        "options": {"temperature": 0, "num_ctx": 4096},
     }
     try:
         response = requests.post(f"{api_base_url}/api/chat", json=payload, timeout=timeout_seconds)

@@ -12,8 +12,11 @@ __pycache__/
 # Machine-specific input/output folder paths
 config.py
 
-# Runtime data (logs may contain patient info)
+# Runtime data (logs/state may contain patient info or filenames)
 logs/
+state*.db
+state*.db-*
+.pids/
 
 # Dictation inputs, outputs, and archive (patient audio/letters) - keep folders, ignore contents
 inputs/*

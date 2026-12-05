@@ -1,0 +1,218 @@
+import os
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import dictate_to_doc as d
+import letter_editor
+from state_store import MAX_ATTEMPTS, StateStore, dictation_key
+
+
+SAMPLE_XML_TEMPLATE = """<?xml version="1.0" encoding="UTF-8"?>
+<root>
+  <system_name>DSSPlayerProR5</system_name>
+  <file_version>1.0</file_version>
+  <dictation>
+    <common_header>
+      <author_id>{author_id}</author_id>
+    </common_header>
+    <created_date>2026-12-06T09:00:00.000</created_date>
+    <dictation_status>
+      <process>3</process>
+      <status>{status}</status>
+    </dictation_status>
+    <guid>{guid}</guid>
+    <job_number>9001</job_number>
+    <optional_header>
+      <comment>{patient_name}</comment>
+    </optional_header>
+    <transcription_completed>{completed}</transcription_completed>
+    <work_type>LETTER</work_type>
+  </dictation>
+</root>
+"""
+
+
+def write_pair(folder, stem, *, guid="11111111-2222-3333-4444-555555555555",
+               author_id="IAN", patient_name="Jane Citizen", status="0", completed=""):
+    os.makedirs(folder, exist_ok=True)
+    wav_path = os.path.join(folder, f"{stem}.wav")
+    xml_path = os.path.join(folder, f"{stem}.wav.xml")
+    with open(wav_path, "wb") as f:
+        f.write(b"RIFF\x00\x00\x00\x00WAVEfmt ")
+    with open(xml_path, "w", encoding="utf-8") as f:
+        f.write(
+            SAMPLE_XML_TEMPLATE.format(
+                author_id=author_id,
+                status=status,
+                guid=guid,
+                patient_name=patient_name,
+                completed=completed,
+            )
+        )
+    return wav_path, xml_path
+
+
+class FakeWhisper:
+    def __init__(self, text="Dear Dr Smith, intraocular pressure is 14 in the right eye."):
+        self.text = text
+        self.calls = 0
+
+    def transcribe(self, wav_path, beam_size=5, initial_prompt=""):
+        self.calls += 1
+        return [SimpleNamespace(text=self.text)], None
+
+
+class TestDictationPipeline(unittest.TestCase):
+    def test_discover_pairs_excludes_finished_and_repository(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            write_pair(os.path.join(tmp, "Ian"), "IAN 0001", guid="GUID-1")
+            write_pair(os.path.join(tmp, "Leisha"), "LEIS0001", guid="GUID-2", author_id="LEISHA")
+            write_pair(os.path.join(tmp, "Other"), "OTHR0001", guid="GUID-3")
+            write_pair(os.path.join(tmp, "Finished"), "IAN 0999", guid="GUID-FIN", status="3")
+            write_pair(os.path.join(tmp, "Repository"), "REPO0001", guid="GUID-REPO")
+
+            pairs = d.discover_pairs(tmp, exclude_dirs=("Finished", "Repository"))
+            names = [os.path.basename(w) for w, _ in pairs]
+            self.assertEqual(names, ["IAN 0001.wav", "LEIS0001.wav", "OTHR0001.wav"])
+
+    def test_read_only_mode_never_modifies_or_moves_doctor_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            in_dir = os.path.join(tmp, "Dictation Shared")
+            out_dir = os.path.join(tmp, "Transcribed Dictations")
+            db_path = os.path.join(tmp, "state.db")
+
+            wav_path, xml_path = write_pair(os.path.join(in_dir, "Ian"), "IAN 0100", guid="GUID-RO-1")
+            with open(wav_path, "rb") as f:
+                wav_before = f.read()
+            with open(xml_path, "rb") as f:
+                xml_before = f.read()
+
+            cfg = d.RuntimeConfig(
+                input_dir=in_dir,
+                output_dir=out_dir,
+                archive_dir=os.path.join(tmp, "archive"),
+                exclude_dirs=("Finished", "Repository"),
+                read_only_inputs=True,
+                speech_to_text_model="large-v3",
+                editor_model="gemma4:12b",
+                edit_letter_with_ollama=False,
+                poll_interval_seconds=5,
+                state_db_path=db_path,
+                log_filename="test.log",
+                local_mode=True,
+            )
+            store = StateStore(db_path)
+            whisper = FakeWhisper()
+
+            processed = d.process_pair(
+                wav_path, xml_path,
+                config=cfg, state_store=store, whisper_engine=whisper,
+                wait_fn=lambda _p: True,
+            )
+            self.assertTrue(processed)
+            self.assertEqual(whisper.calls, 1)
+
+            # Doctor's original files must remain in place and byte-for-byte identical.
+            self.assertTrue(os.path.isfile(wav_path))
+            self.assertTrue(os.path.isfile(xml_path))
+            with open(wav_path, "rb") as f:
+                self.assertEqual(f.read(), wav_before)
+            with open(xml_path, "rb") as f:
+                self.assertEqual(f.read(), xml_before)
+
+            # Output letter + report created.
+            out_files = sorted(os.listdir(out_dir))
+            self.assertEqual(len(out_files), 2)
+            self.assertTrue(any(f.endswith(".txt") and not f.endswith("-report.txt") for f in out_files))
+            self.assertTrue(any(f.endswith("-report.txt") for f in out_files))
+
+            # Second pass skips via <guid> without calling Whisper again.
+            processed_again = d.process_pair(
+                wav_path, xml_path,
+                config=cfg, state_store=store, whisper_engine=whisper,
+                wait_fn=lambda _p: True,
+            )
+            self.assertFalse(processed_again)
+            self.assertEqual(whisper.calls, 1)
+
+    def test_already_transcribed_xml_is_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            in_dir = os.path.join(tmp, "in")
+            out_dir = os.path.join(tmp, "out")
+            db_path = os.path.join(tmp, "state.db")
+
+            wav1, xml1 = write_pair(in_dir, "DONE1", guid="GUID-DONE-1", status="3")
+            wav2, xml2 = write_pair(in_dir, "DONE2", guid="GUID-DONE-2", completed="2026-12-06T09:10:00.000")
+
+            cfg = d.RuntimeConfig(
+                input_dir=in_dir, output_dir=out_dir, archive_dir=os.path.join(tmp, "arc"),
+                exclude_dirs=("Finished", "Repository"), read_only_inputs=True,
+                speech_to_text_model="large-v3", editor_model="gemma4:12b",
+                edit_letter_with_ollama=False, poll_interval_seconds=5,
+                state_db_path=db_path, log_filename="test.log", local_mode=True,
+            )
+            store = StateStore(db_path)
+            whisper = FakeWhisper()
+
+            self.assertFalse(d.process_pair(wav1, xml1, config=cfg, state_store=store, whisper_engine=whisper, wait_fn=lambda _: True))
+            self.assertFalse(d.process_pair(wav2, xml2, config=cfg, state_store=store, whisper_engine=whisper, wait_fn=lambda _: True))
+            self.assertEqual(whisper.calls, 0)
+
+    def test_state_store_stops_retrying_after_max_attempts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = StateStore(os.path.join(tmp, "state.db"))
+            key = "GUID-BAD"
+            for i in range(1, MAX_ATTEMPTS):
+                self.assertFalse(store.should_skip(key))
+                attempts = store.record_failure(key, "Ian/bad.wav", "IAN", "1", "corrupt")
+                self.assertEqual(attempts, i)
+            store.record_failure(key, "Ian/bad.wav", "IAN", "1", "corrupt")
+            self.assertTrue(store.should_skip(key))
+
+    def test_local_mode_forces_local_paths_and_read_only(self):
+        cfg = d.load_runtime_config(local_mode=True)
+        self.assertTrue(cfg.local_mode)
+        self.assertTrue(cfg.read_only_inputs)
+        self.assertEqual(cfg.input_dir, os.path.join(d.BASE_DIR, "inputs"))
+        self.assertEqual(cfg.output_dir, os.path.join(d.BASE_DIR, "outputs"))
+        self.assertEqual(cfg.state_db_path, os.path.join(d.BASE_DIR, "state-test.db"))
+
+    def test_letter_editor_payload_uses_4096_ctx_and_think_false(self):
+        fake_resp = MagicMock()
+        fake_resp.json.return_value = {
+            "message": {"content": "=== LETTER ===\nDear Dr Smith,\n\nTest letter body here.\n=== NOTES ===\nNone"}
+        }
+        with patch("letter_editor.requests.post", return_value=fake_resp) as mock_post:
+            letter, notes = letter_editor.edit_letter(
+                "Dear Dr Smith test letter body here",
+                {"author_id": "IAN", "work_type": "LETTER"},
+                "Jane Citizen",
+                api_base_url="http://localhost:11434",
+                model_name="gemma4:12b",
+            )
+        self.assertIn("Dear Dr Smith,", letter)
+        self.assertEqual(notes, [])
+        sent_payload = mock_post.call_args.kwargs["json"]
+        self.assertEqual(sent_payload["think"], False)
+        self.assertEqual(sent_payload["options"]["num_ctx"], 4096)
+
+    def test_mlx_whisper_engine_maps_names_and_adapts_output(self):
+        fake_mlx = MagicMock()
+        fake_mlx.transcribe.return_value = {"text": " Intraocular pressure is 14."}
+
+        engine = d.MlxWhisperEngine("large-v3-turbo", fake_mlx)
+        self.assertEqual(engine.repo_id, "mlx-community/whisper-large-v3-turbo")
+
+        segments, _ = engine.transcribe("/tmp/sample.wav", initial_prompt="Ophthalmology")
+        self.assertEqual("".join(s.text for s in segments).strip(), "Intraocular pressure is 14.")
+        fake_mlx.transcribe.assert_called_once_with(
+            "/tmp/sample.wav",
+            path_or_hf_repo="mlx-community/whisper-large-v3-turbo",
+            initial_prompt="Ophthalmology",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

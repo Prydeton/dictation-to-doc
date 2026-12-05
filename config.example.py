@@ -1,21 +1,34 @@
 # Local machine configuration for dictate_to_doc.py
 #
-# Copy this file to "config.py" (same folder) and edit the paths below.
-# config.py is gitignored - it's never committed, so each machine (your
-# Windows dev PC, the Mac in Melbourne, etc) can point at its own folders
-# without touching tracked code. If config.py doesn't exist, the script
-# falls back to the repo-relative "inputs"/"outputs" folders.
+# Copy this file to "config.py" (same folder) and edit as needed.
+# config.py is gitignored - it is the single source of truth for this machine.
+# Test mode (--local / ./ctl.sh test start) uses the same models below, but
+# always overrides folders to local ./inputs and ./outputs so it never touches
+# live clinic files.
 
-# Windows example:
-# INPUT_DIRECTORY = r"C:\DictationDrop\inputs"
-# OUTPUT_DIRECTORY = r"C:\DictationDrop\outputs"
+# --- Folders (prod) ---
+INPUT_DIRECTORY = "/Volumes/Volume_1/Dictation Shared"
+OUTPUT_DIRECTORY = "/Volumes/Volume_1/Transcribed Dictations"
 
-# macOS example:
-# INPUT_DIRECTORY = "/Users/you/DictationDrop/inputs"
-# OUTPUT_DIRECTORY = "/Users/you/DictationDrop/outputs"
+# Subfolders inside INPUT_DIRECTORY to never scan.
+EXCLUDE_DIRECTORIES = ["Finished", "Repository"]
 
-INPUT_DIRECTORY = "/path/to/inputs"
-OUTPUT_DIRECTORY = "/path/to/outputs"
+# Safety guard: when True, INPUT_DIRECTORY is strictly read-only.
+# No .wav or .wav.xml files are ever moved, renamed, deleted, or modified.
+READ_ONLY_INPUTS = True
 
-# Optional: where processed .wav/.wav.xml pairs are moved (default: ./archive)
+# Only used if READ_ONLY_INPUTS = False:
 # ARCHIVE_DIRECTORY = "/path/to/archive"
+
+# --- Models (shared by prod and test) ---
+SPEECH_TO_TEXT_MODEL = "large-v3"
+# SPEECH_TO_TEXT_MODEL = "large-v3-turbo"
+
+EDITOR_MODEL = "gemma4:12b"
+# EDITOR_MODEL = "qwen3.5:9b"
+# EDITOR_MODEL = "medgemma2"
+# EDITOR_MODEL = "gpt-oss:20b"
+
+# --- Optional tuning ---
+# EDIT_LETTER_WITH_OLLAMA = True
+# POLL_INTERVAL_SECONDS = 15

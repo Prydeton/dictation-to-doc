@@ -1,0 +1,144 @@
+"""Local SQLite store tracking which Olympus dictations have been processed.
+
+Keyed by the XML <guid> (falling back to filename + wav size + created_date if
+a sidecar XML ever lacks a <guid>), so read-only shadow mode never processes
+the same dictation twice even though the original files stay untouched in
+Olympus's folders.
+"""
+
+import os
+import sqlite3
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+MELBOURNE_TZ = ZoneInfo("Australia/Melbourne")
+MAX_ATTEMPTS = 3
+
+
+def dictation_key(metadata, wav_path):
+    """Returns a stable unique key for a dictation."""
+    guid = (metadata.get("guid") or "").strip()
+    if guid:
+        return guid.upper()
+    try:
+        size = os.path.getsize(wav_path)
+    except OSError:
+        size = 0
+    created = (metadata.get("created_date") or "").strip()
+    return f"fallback:{os.path.basename(wav_path)}:{size}:{created}"
+
+
+class StateStore:
+    def __init__(self, db_path):
+        self.db_path = db_path
+        parent = os.path.dirname(os.path.abspath(db_path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        self._init_db()
+
+    def _connect(self):
+        conn = sqlite3.connect(self.db_path, timeout=30)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_db(self):
+        with self._connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS dictations (
+                    dictation_key TEXT PRIMARY KEY,
+                    source_path   TEXT NOT NULL,
+                    author_id     TEXT,
+                    job_number    TEXT,
+                    status        TEXT NOT NULL,
+                    output_file   TEXT,
+                    attempts      INTEGER NOT NULL DEFAULT 0,
+                    last_error    TEXT,
+                    updated_at    TEXT NOT NULL
+                )
+                """
+            )
+
+    @staticmethod
+    def _now():
+        return datetime.now(MELBOURNE_TZ).isoformat(timespec="seconds")
+
+    def should_skip(self, key, max_attempts=MAX_ATTEMPTS):
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT status, attempts FROM dictations WHERE dictation_key = ?",
+                (key,),
+            ).fetchone()
+        if row is None:
+            return False
+        if row["status"] in ("completed", "seeded"):
+            return True
+        if row["status"] == "failed" and row["attempts"] >= max_attempts:
+            return True
+        return False
+
+    def mark_completed(self, key, source_path, author_id, job_number, output_file):
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO dictations (
+                    dictation_key, source_path, author_id, job_number,
+                    status, output_file, attempts, last_error, updated_at
+                )
+                VALUES (?, ?, ?, ?, 'completed', ?, 1, NULL, ?)
+                ON CONFLICT(dictation_key) DO UPDATE SET
+                    source_path = excluded.source_path,
+                    author_id   = excluded.author_id,
+                    job_number  = excluded.job_number,
+                    status      = 'completed',
+                    output_file = excluded.output_file,
+                    attempts    = dictations.attempts + 1,
+                    last_error  = NULL,
+                    updated_at  = excluded.updated_at
+                """,
+                (key, source_path, author_id, job_number, output_file, self._now()),
+            )
+
+    def mark_seeded(self, key, source_path, author_id, job_number):
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO dictations (
+                    dictation_key, source_path, author_id, job_number,
+                    status, output_file, attempts, last_error, updated_at
+                )
+                VALUES (?, ?, ?, ?, 'seeded', NULL, 0, NULL, ?)
+                """,
+                (key, source_path, author_id, job_number, self._now()),
+            )
+
+    def record_failure(self, key, source_path, author_id, job_number, error_message):
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO dictations (
+                    dictation_key, source_path, author_id, job_number,
+                    status, output_file, attempts, last_error, updated_at
+                )
+                VALUES (?, ?, ?, ?, 'failed', NULL, 1, ?, ?)
+                ON CONFLICT(dictation_key) DO UPDATE SET
+                    source_path = excluded.source_path,
+                    status      = 'failed',
+                    attempts    = dictations.attempts + 1,
+                    last_error  = excluded.last_error,
+                    updated_at  = excluded.updated_at
+                """,
+                (key, source_path, author_id, job_number, str(error_message)[:500], self._now()),
+            )
+            row = conn.execute(
+                "SELECT attempts FROM dictations WHERE dictation_key = ?",
+                (key,),
+            ).fetchone()
+            return row["attempts"] if row else 1
+
+    def summary(self):
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT status, COUNT(*) AS n FROM dictations GROUP BY status"
+            ).fetchall()
+        return {row["status"]: row["n"] for row in rows}
