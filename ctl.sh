@@ -2,8 +2,8 @@
 # Simple control script for dictation-to-doc (macOS)
 #
 # Usage:
-#   ./ctl.sh test start|stop|status
-#   ./ctl.sh prod start|stop|status
+#   ./ctl.sh test start|stop|status|history [N]
+#   ./ctl.sh prod start|stop|status|history [N]
 #   ./ctl.sh status
 
 set -euo pipefail
@@ -21,8 +21,8 @@ PLIST_PATH="$HOME/Library/LaunchAgents/${LAUNCH_LABEL}.plist"
 usage() {
   cat <<EOF
 Usage:
-  ./ctl.sh test start|stop|status
-  ./ctl.sh prod start|stop|status
+  ./ctl.sh test start|stop|status|history [N]
+  ./ctl.sh prod start|stop|status|history [N]
   ./ctl.sh status
 EOF
   exit 1
@@ -234,23 +234,91 @@ ollama_status() {
   fi
 }
 
+show_history() {
+  local db_path="$1"
+  local limit="${2:-20}"
+  local py="$PYTHON"
+  [ -x "$py" ] || py="python3"
+
+  if [ ! -f "$db_path" ]; then
+    echo "No transcriptions recorded yet ($db_path does not exist)."
+    return 0
+  fi
+
+  "$py" - "$db_path" "$limit" <<'PY'
+import os, sqlite3, sys
+
+db_path, limit = sys.argv[1], int(sys.argv[2])
+conn = sqlite3.connect(db_path)
+conn.row_factory = sqlite3.Row
+has_table = conn.execute(
+    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='transcriptions'"
+).fetchone()
+if not has_table:
+    print("No transcriptions table yet.")
+    sys.exit(0)
+
+rows = conn.execute(
+    """
+    SELECT transcribed_at, author_id, source_filename, output_filename,
+           stt_seconds, editor_seconds, editor_model, review_status
+    FROM transcriptions
+    ORDER BY id DESC
+    LIMIT ?
+    """,
+    (limit,),
+).fetchall()
+
+if not rows:
+    print("No transcriptions recorded yet.")
+    sys.exit(0)
+
+headers = ("WHEN", "AUTHOR", "SOURCE", "OUTPUT", "STT", "LLM", "MODEL", "STATUS")
+table = []
+for r in rows:
+    when = (r["transcribed_at"] or "")[:19].replace("T", " ")
+    stt = f"{r['stt_seconds']:.0f}s" if r["stt_seconds"] is not None else "-"
+    llm = f"{r['editor_seconds']:.0f}s" if r["editor_seconds"] is not None else "-"
+    status = "REVIEW" if (r["review_status"] or "").startswith("REVIEW") else "OK"
+    table.append((
+        when,
+        r["author_id"] or "?",
+        r["source_filename"] or "?",
+        r["output_filename"] or "?",
+        stt,
+        llm,
+        r["editor_model"] or "-",
+        status,
+    ))
+
+widths = [max(len(h), *(len(row[i]) for row in table)) for i, h in enumerate(headers)]
+fmt = "  ".join(f"{{:<{w}}}" for w in widths)
+print(fmt.format(*headers))
+print("  ".join("-" * w for w in widths))
+for row in table:
+    print(fmt.format(*row))
+PY
+}
+
 # --- Dispatch ---
 
 case "${1:-}" in
   test)
     case "${2:-}" in
-      start)  test_start ;;
-      stop)   test_stop ;;
-      status) test_status ;;
-      *)      usage ;;
+      start)   test_start ;;
+      stop)    test_stop ;;
+      status)  test_status ;;
+      history) show_history "$PROJECT_DIR/state-test.db" "${3:-20}" ;;
+      *)       usage ;;
     esac
     ;;
   prod)
     case "${2:-}" in
-      start)  prod_start ;;
-      stop)   prod_stop ;;
-      status) prod_status ;;
-      *)      usage ;;
+      start)   prod_start ;;
+      stop)    prod_stop ;;
+      status)  prod_status ;;
+      history) show_history "$PROJECT_DIR/state.db" "${3:-20}" ;;
+      *)       usage ;;
     esac
     ;;
   status)
