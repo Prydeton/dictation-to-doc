@@ -122,11 +122,10 @@ class TestDictationPipeline(unittest.TestCase):
             with open(xml_path, "rb") as f:
                 self.assertEqual(f.read(), xml_before)
 
-            # Output letter + report created.
-            out_files = sorted(os.listdir(out_dir))
-            self.assertEqual(len(out_files), 2)
-            self.assertTrue(any(f.endswith(".txt") and not f.endswith("-report.txt") for f in out_files))
-            self.assertTrue(any(f.endswith("-report.txt") for f in out_files))
+            # Output letter + report created, mirroring subfolder and original filename.
+            mirrored_dir = os.path.join(out_dir, "Ian")
+            out_files = sorted(os.listdir(mirrored_dir))
+            self.assertEqual(out_files, ["IAN 0100-report.txt", "IAN 0100.txt"])
 
             # Audit log row recorded in transcriptions table.
             history = store.recent_transcriptions()
@@ -136,8 +135,9 @@ class TestDictationPipeline(unittest.TestCase):
             self.assertEqual(row["source_wav_path"], wav_path)
             self.assertEqual(row["source_filename"], "IAN 0100.wav")
             self.assertEqual(row["author_id"], "IAN")
-            self.assertTrue(row["output_letter_path"].startswith(out_dir))
-            self.assertTrue(row["output_report_path"].endswith("-report.txt"))
+            self.assertEqual(row["output_letter_path"], os.path.join(mirrored_dir, "IAN 0100.txt"))
+            self.assertEqual(row["output_report_path"], os.path.join(mirrored_dir, "IAN 0100-report.txt"))
+            self.assertEqual(row["output_filename"], "IAN 0100.txt")
             self.assertEqual(row["stt_model"], "large-v3")
             self.assertIsNotNone(row["transcribed_at"])
 
@@ -149,6 +149,28 @@ class TestDictationPipeline(unittest.TestCase):
             )
             self.assertFalse(processed_again)
             self.assertEqual(whisper.calls, 1)
+
+    def test_mirrored_output_never_overwrites_existing_filename(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            in_dir = os.path.join(tmp, "in")
+            out_dir = os.path.join(tmp, "out")
+            wav_path, _ = write_pair(os.path.join(in_dir, "Leisha"), "LEIS0001")
+            os.makedirs(os.path.join(out_dir, "Leisha"), exist_ok=True)
+            with open(os.path.join(out_dir, "Leisha", "LEIS0001.txt"), "w") as f:
+                f.write("existing")
+
+            target_dir, basename, txt_path, report_path = d.build_mirrored_output_paths(
+                wav_path, in_dir, out_dir
+            )
+            self.assertEqual(target_dir, os.path.join(out_dir, "Leisha"))
+            self.assertEqual(basename, "LEIS0001 (2)")
+            self.assertTrue(txt_path.endswith("LEIS0001 (2).txt"))
+            self.assertTrue(report_path.endswith("LEIS0001 (2)-report.txt"))
+
+    def test_clean_comment_patient_name_strips_reception_notes(self):
+        self.assertEqual(d.clean_comment_patient_name("Jane Citizen - Ian please check"), "Jane Citizen")
+        self.assertEqual(d.clean_comment_patient_name("Jane Citizen"), "Jane Citizen")
+        self.assertEqual(d.clean_comment_patient_name(""), "")
 
     def test_already_transcribed_xml_is_skipped(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -260,22 +260,42 @@ def extract_patient_name(transcript_text, model_name, max_retries=3, retry_delay
 _UNSAFE_FILENAME_CHARS_RE = re.compile(r"[^A-Za-z0-9_-]")
 
 
-def build_output_basename(patient_name, output_dir):
-    """Sanitizes the patient name for safe use in a file path, appends a
-    timestamp, and adds a counter if needed so an existing transcript is
-    never overwritten (e.g. two dictations for the same patient in one second)."""
-    safe_name = _UNSAFE_FILENAME_CHARS_RE.sub("", re.sub(r"\s+", "_", patient_name.strip())) or "Unknown_Patient"
-    timestamp = datetime.now(MELBOURNE_TZ).strftime("%Y%m%d_%H%M%S")
-    basename = f"{safe_name}_{timestamp}"
+def clean_comment_patient_name(comment):
+    """Strips reception notes appended after ' - ' in the Olympus <comment>
+    field (e.g. 'Jane Citizen - Ian please check' -> 'Jane Citizen')."""
+    text = (comment or "").strip()
+    if " - " in text:
+        text = text.split(" - ", 1)[0].strip()
+    return text
 
+
+def build_mirrored_output_paths(wav_path, input_dir, output_dir):
+    """Mirrors the subfolder structure of `wav_path` under `output_dir` and
+    names the outputs after the original audio stem (e.g. 'Ian/IAN 0891.wav'
+    -> '<output_dir>/Ian/IAN 0891.txt' and 'IAN 0891-report.txt').
+
+    Adds ' (2)', ' (3)'... if that filename already exists so nothing is ever
+    overwritten.
+    """
+    rel_dir = os.path.dirname(os.path.relpath(wav_path, input_dir))
+    target_dir = os.path.join(output_dir, rel_dir) if rel_dir and rel_dir != "." else output_dir
+    stem = os.path.splitext(os.path.basename(wav_path))[0]
+
+    basename = stem
     counter = 2
     while any(
-        os.path.exists(os.path.join(output_dir, basename + suffix))
+        os.path.exists(os.path.join(target_dir, basename + suffix))
         for suffix in (".txt", "-report.txt")
     ):
-        basename = f"{safe_name}_{timestamp}_{counter}"
+        basename = f"{stem} ({counter})"
         counter += 1
-    return basename
+
+    return (
+        target_dir,
+        basename,
+        os.path.join(target_dir, f"{basename}.txt"),
+        os.path.join(target_dir, f"{basename}-report.txt"),
+    )
 
 
 def _xml_text(root, path):
@@ -479,17 +499,17 @@ def process_pair(wav_path, xml_path, *, config, state_store, whisper_engine, wai
         stt_seconds = time.time() - started_whisper
         logger.info(f"Transcribed {os.path.basename(wav_path)} in {stt_seconds:.0f}s.")
 
-        patient_name = metadata["patient_name"]
+        patient_name = clean_comment_patient_name(metadata["patient_name"])
         if patient_name:
             logger.info("Patient name taken from XML <comment>.")
         else:
             logger.info("XML <comment> is empty; extracting patient name with Ollama.")
             patient_name = extract_patient_name(transcript, config.editor_model)
 
-        os.makedirs(config.output_dir, exist_ok=True)
-        output_basename = build_output_basename(patient_name, config.output_dir)
-        target_txt = os.path.join(config.output_dir, f"{output_basename}.txt")
-        target_report = os.path.join(config.output_dir, f"{output_basename}-report.txt")
+        target_dir, output_basename, target_txt, target_report = build_mirrored_output_paths(
+            wav_path, config.input_dir, config.output_dir
+        )
+        os.makedirs(target_dir, exist_ok=True)
 
         letter, model_notes, edit_error, editor_seconds = None, [], None, None
         if config.edit_letter_with_ollama:
