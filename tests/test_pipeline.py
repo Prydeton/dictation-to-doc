@@ -128,6 +128,19 @@ class TestDictationPipeline(unittest.TestCase):
             self.assertTrue(any(f.endswith(".txt") and not f.endswith("-report.txt") for f in out_files))
             self.assertTrue(any(f.endswith("-report.txt") for f in out_files))
 
+            # Audit log row recorded in transcriptions table.
+            history = store.recent_transcriptions()
+            self.assertEqual(len(history), 1)
+            row = history[0]
+            self.assertEqual(row["dictation_key"], "GUID-RO-1")
+            self.assertEqual(row["source_wav_path"], wav_path)
+            self.assertEqual(row["source_filename"], "IAN 0100.wav")
+            self.assertEqual(row["author_id"], "IAN")
+            self.assertTrue(row["output_letter_path"].startswith(out_dir))
+            self.assertTrue(row["output_report_path"].endswith("-report.txt"))
+            self.assertEqual(row["stt_model"], "large-v3")
+            self.assertIsNotNone(row["transcribed_at"])
+
             # Second pass skips via <guid> without calling Whisper again.
             processed_again = d.process_pair(
                 wav_path, xml_path,

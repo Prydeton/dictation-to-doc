@@ -58,6 +58,29 @@ class StateStore:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS transcriptions (
+                    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+                    dictation_key      TEXT NOT NULL,
+                    source_wav_path    TEXT NOT NULL,
+                    source_xml_path    TEXT NOT NULL,
+                    source_filename    TEXT NOT NULL,
+                    author_id          TEXT,
+                    work_type          TEXT,
+                    job_number         TEXT,
+                    output_letter_path TEXT NOT NULL,
+                    output_report_path TEXT NOT NULL,
+                    output_filename    TEXT NOT NULL,
+                    review_status      TEXT,
+                    stt_model          TEXT,
+                    editor_model       TEXT,
+                    stt_seconds        REAL,
+                    editor_seconds     REAL,
+                    transcribed_at     TEXT NOT NULL
+                )
+                """
+            )
 
     @staticmethod
     def _now():
@@ -135,6 +158,63 @@ class StateStore:
                 (key,),
             ).fetchone()
             return row["attempts"] if row else 1
+
+    def record_transcription(
+        self,
+        *,
+        key,
+        source_wav_path,
+        source_xml_path,
+        author_id,
+        work_type,
+        job_number,
+        output_letter_path,
+        output_report_path,
+        review_status,
+        stt_model,
+        editor_model,
+        stt_seconds,
+        editor_seconds,
+    ):
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO transcriptions (
+                    dictation_key, source_wav_path, source_xml_path, source_filename,
+                    author_id, work_type, job_number,
+                    output_letter_path, output_report_path, output_filename,
+                    review_status, stt_model, editor_model,
+                    stt_seconds, editor_seconds, transcribed_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    key,
+                    source_wav_path,
+                    source_xml_path,
+                    os.path.basename(source_wav_path),
+                    author_id,
+                    work_type,
+                    job_number,
+                    output_letter_path,
+                    output_report_path,
+                    os.path.basename(output_letter_path),
+                    review_status,
+                    stt_model,
+                    editor_model,
+                    round(stt_seconds, 2) if stt_seconds is not None else None,
+                    round(editor_seconds, 2) if editor_seconds is not None else None,
+                    self._now(),
+                ),
+            )
+
+    def recent_transcriptions(self, limit=20):
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM transcriptions ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     def summary(self):
         with self._connect() as conn:

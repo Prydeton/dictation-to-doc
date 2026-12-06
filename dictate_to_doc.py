@@ -476,7 +476,8 @@ def process_pair(wav_path, xml_path, *, config, state_store, whisper_engine, wai
             wav_path, beam_size=5, initial_prompt=build_whisper_prompt(vocabulary)
         )
         transcript = "".join(segment.text for segment in audio_segments).strip()
-        logger.info(f"Transcribed {os.path.basename(wav_path)} in {time.time() - started_whisper:.0f}s.")
+        stt_seconds = time.time() - started_whisper
+        logger.info(f"Transcribed {os.path.basename(wav_path)} in {stt_seconds:.0f}s.")
 
         patient_name = metadata["patient_name"]
         if patient_name:
@@ -490,7 +491,7 @@ def process_pair(wav_path, xml_path, *, config, state_store, whisper_engine, wai
         target_txt = os.path.join(config.output_dir, f"{output_basename}.txt")
         target_report = os.path.join(config.output_dir, f"{output_basename}-report.txt")
 
-        letter, model_notes, edit_error = None, [], None
+        letter, model_notes, edit_error, editor_seconds = None, [], None, None
         if config.edit_letter_with_ollama:
             logger.info(f"Editing letter with {config.editor_model}...")
             started_llm = time.time()
@@ -499,7 +500,8 @@ def process_pair(wav_path, xml_path, *, config, state_store, whisper_engine, wai
                     transcript, metadata, patient_name,
                     api_base_url=OLLAMA_BASE_URL, model_name=config.editor_model,
                 )
-                logger.info(f"Letter edited in {time.time() - started_llm:.0f}s.")
+                editor_seconds = time.time() - started_llm
+                logger.info(f"Letter edited in {editor_seconds:.0f}s.")
             except letter_editor.LetterEditError as e:
                 edit_error = str(e)
                 logger.warning(f"Letter edit failed ({edit_error}); writing unedited transcript.")
@@ -535,8 +537,24 @@ def process_pair(wav_path, xml_path, *, config, state_store, whisper_engine, wai
         with open(target_report, "x", encoding="utf-8") as f:
             f.write(report)
 
+        status = report.split("STATUS: ", 1)[1].split("\n", 1)[0]
         state_store.mark_completed(
             key, rel_source, metadata["author_id"], metadata["job_number"], f"{output_basename}.txt"
+        )
+        state_store.record_transcription(
+            key=key,
+            source_wav_path=wav_path,
+            source_xml_path=xml_path,
+            author_id=metadata["author_id"],
+            work_type=metadata["work_type"],
+            job_number=metadata["job_number"],
+            output_letter_path=target_txt,
+            output_report_path=target_report,
+            review_status=status,
+            stt_model=config.speech_to_text_model,
+            editor_model=config.editor_model if config.edit_letter_with_ollama else "(disabled)",
+            stt_seconds=stt_seconds,
+            editor_seconds=editor_seconds,
         )
 
         # Strict read-only guard: never touch source files unless READ_ONLY_INPUTS = False.
@@ -549,7 +567,6 @@ def process_pair(wav_path, xml_path, *, config, state_store, whisper_engine, wai
                 except Exception:
                     logger.exception(f"Failed to mark {os.path.basename(archive_xml)} as transcribed (file unchanged)")
 
-        status = report.split("STATUS: ", 1)[1].split("\n", 1)[0]
         mode_note = "originals untouched (read-only)" if config.read_only_inputs else f"archived as {audio_label}"
         logger.info(f"Completed: {output_basename}.txt + report [{status}] ({mode_note})")
         return True
