@@ -127,8 +127,6 @@ write_plist() {
 
     <key>ProgramArguments</key>
     <array>
-        <string>/usr/bin/caffeinate</string>
-        <string>-i</string>
         <string>${PYTHON}</string>
         <string>${SCRIPT}</string>
     </array>

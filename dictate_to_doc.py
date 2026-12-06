@@ -403,7 +403,10 @@ def discover_pairs(input_dir, exclude_dirs=DEFAULT_EXCLUDE_DIRECTORIES, extra_ex
     excluded_abs = {os.path.abspath(p) for p in extra_exclude_paths if p}
     pairs = []
 
-    for root, dirs, files in os.walk(input_dir):
+    def _on_walk_error(err):
+        raise err
+
+    for root, dirs, files in os.walk(input_dir, onerror=_on_walk_error):
         # Prune excluded folders in-place so os.walk never descends into them
         # (e.g., Finished/ with 1,000+ archived files).
         dirs[:] = sorted(
