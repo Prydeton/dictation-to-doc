@@ -2,8 +2,8 @@
 # Simple control script for dictation-to-doc (macOS)
 #
 # Usage:
-#   ./ctl.sh test start|stop|status|history [N]
-#   ./ctl.sh prod start|stop|status|history [N]
+#   ./ctl.sh test start|stop|status|history [N]|logs [N]
+#   ./ctl.sh prod start|stop|status|history [N]|logs [N]
 #   ./ctl.sh status
 
 set -euo pipefail
@@ -22,8 +22,8 @@ PLIST_PATH="$HOME/Library/LaunchAgents/${LAUNCH_LABEL}.plist"
 usage() {
   cat <<EOF
 Usage:
-  ./ctl.sh test start|stop|status|history [N]
-  ./ctl.sh prod start|stop|status|history [N]
+  ./ctl.sh test start|stop|status|history [N]|logs [N]
+  ./ctl.sh prod start|stop|status|history [N]|logs [N]
   ./ctl.sh status
 EOF
   exit 1
@@ -295,6 +295,20 @@ for row in table:
 PY
 }
 
+show_logs() {
+  local log_path="$1"
+  local lines="${2:-}"
+  if [ ! -f "$log_path" ]; then
+    echo "No log file yet ($log_path)."
+    return 0
+  fi
+  if [ -n "$lines" ]; then
+    tail -n "$lines" "$log_path"
+  else
+    tail -n 40 -f "$log_path"
+  fi
+}
+
 # --- Dispatch ---
 
 case "${1:-}" in
@@ -304,6 +318,7 @@ case "${1:-}" in
       stop)    test_stop ;;
       status)  test_status ;;
       history) show_history "$PROJECT_DIR/state-test.db" "${3:-20}" ;;
+      logs)    show_logs "$LOG_DIR/test.log" "${3:-}" ;;
       *)       usage ;;
     esac
     ;;
@@ -313,6 +328,7 @@ case "${1:-}" in
       stop)    prod_stop ;;
       status)  prod_status ;;
       history) show_history "$PROJECT_DIR/state.db" "${3:-20}" ;;
+      logs)    show_logs "$LOG_DIR/watcher.log" "${3:-}" ;;
       *)       usage ;;
     esac
     ;;
