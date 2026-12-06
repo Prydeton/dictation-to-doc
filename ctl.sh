@@ -13,6 +13,7 @@ PYTHON="$PROJECT_DIR/venv/bin/python"
 SCRIPT="$PROJECT_DIR/dictate_to_doc.py"
 PID_DIR="$PROJECT_DIR/.pids"
 TEST_PID_FILE="$PID_DIR/test.pid"
+PROD_PID_FILE="$PID_DIR/prod.pid"
 LOG_DIR="$PROJECT_DIR/logs"
 
 LAUNCH_LABEL="com.dictationtodoc.watcher"
@@ -102,65 +103,25 @@ test_status() {
   fi
 }
 
-# --- Prod environment (macOS launchd, reads config.py) ---
+# --- Prod environment (background daemon with caffeinate, reads config.py) ---
 
-require_macos() {
-  if [ "$(uname -s)" != "Darwin" ]; then
-    echo "ERROR: prod launchd commands must be run on macOS."
-    exit 1
+prod_pid() {
+  if [ -f "$PROD_PID_FILE" ]; then
+    local pid
+    pid="$(cat "$PROD_PID_FILE" 2>/dev/null || true)"
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      echo "$pid"
+      return 0
+    fi
   fi
+  return 1
 }
 
-prod_is_loaded() {
-  launchctl print "gui/$(id -u)/$LAUNCH_LABEL" >/dev/null 2>&1
-}
-
-write_plist() {
-  mkdir -p "$(dirname "$PLIST_PATH")" "$LOG_DIR"
-  cat >"$PLIST_PATH" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>${LAUNCH_LABEL}</string>
-
-    <key>ProgramArguments</key>
-    <array>
-        <string>${PYTHON}</string>
-        <string>${SCRIPT}</string>
-    </array>
-
-    <key>WorkingDirectory</key>
-    <string>${PROJECT_DIR}</string>
-
-    <key>EnvironmentVariables</key>
-    <dict>
-        <key>PATH</key>
-        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
-    </dict>
-
-    <key>RunAtLoad</key>
-    <true/>
-
-    <key>KeepAlive</key>
-    <true/>
-
-    <key>ThrottleInterval</key>
-    <integer>15</integer>
-
-    <key>StandardOutPath</key>
-    <string>${LOG_DIR}/watcher.out.log</string>
-
-    <key>StandardErrorPath</key>
-    <string>${LOG_DIR}/watcher.err.log</string>
-</dict>
-</plist>
-EOF
+prod_is_launchd_loaded() {
+  [ "$(uname -s)" = "Darwin" ] && launchctl print "gui/$(id -u)/$LAUNCH_LABEL" >/dev/null 2>&1
 }
 
 prod_start() {
-  require_macos
   require_venv
 
   if [ ! -f "$PROJECT_DIR/config.py" ]; then
@@ -169,7 +130,6 @@ prod_start() {
     exit 1
   fi
 
-  # Verify INPUT_DIRECTORY is mounted before starting.
   local input_dir
   input_dir="$("$PYTHON" -c "import sys; sys.path.insert(0, '$PROJECT_DIR'); import config; print(getattr(config, 'INPUT_DIRECTORY', ''))")"
   if [ -n "$input_dir" ] && [ ! -d "$input_dir" ]; then
@@ -177,22 +137,63 @@ prod_start() {
     exit 1
   fi
 
-  if prod_is_loaded; then
-    echo "prod: already running (use './ctl.sh prod stop' then 'start' to reload)"
-    prod_status
+  if pid="$(prod_pid)"; then
+    echo "prod: already running (PID $pid)"
     return 0
   fi
 
-  write_plist
-  launchctl bootstrap "gui/$(id -u)" "$PLIST_PATH"
-  echo "prod: started ($LAUNCH_LABEL)"
-  echo "  log: $LOG_DIR/watcher.log"
+  # Ensure any old launchd instance is unloaded so we don't run twice.
+  if prod_is_launchd_loaded; then
+    launchctl bootout "gui/$(id -u)/$LAUNCH_LABEL" 2>/dev/null || true
+    sleep 1
+  fi
+
+  mkdir -p "$PID_DIR" "$LOG_DIR"
+  if [ "$(uname -s)" = "Darwin" ] && [ -x /usr/bin/caffeinate ]; then
+    PATH="/opt/homebrew/bin:/usr/local/bin:$PATH" \
+      nohup /usr/bin/caffeinate -i "$PYTHON" "$SCRIPT" >>"$LOG_DIR/watcher.out.log" 2>>"$LOG_DIR/watcher.err.log" </dev/null &
+  else
+    PATH="/opt/homebrew/bin:/usr/local/bin:$PATH" \
+      nohup "$PYTHON" "$SCRIPT" >>"$LOG_DIR/watcher.out.log" 2>>"$LOG_DIR/watcher.err.log" </dev/null &
+  fi
+  local pid=$!
+  echo "$pid" >"$PROD_PID_FILE"
+  sleep 1
+  if kill -0 "$pid" 2>/dev/null; then
+    echo "prod: started (PID $pid)"
+    echo "  log: $LOG_DIR/watcher.log"
+  else
+    rm -f "$PROD_PID_FILE"
+    echo "prod: failed to start - check $LOG_DIR/watcher.err.log"
+    exit 1
+  fi
 }
 
 prod_stop() {
-  require_macos
-  if prod_is_loaded; then
-    launchctl bootout "gui/$(id -u)/$LAUNCH_LABEL"
+  local stopped=0
+  if prod_is_launchd_loaded; then
+    launchctl bootout "gui/$(id -u)/$LAUNCH_LABEL" 2>/dev/null || true
+    stopped=1
+  fi
+  if pid="$(prod_pid)"; then
+    # Stop both caffeinate wrapper and its child python process cleanly.
+    pkill -TERM -P "$pid" 2>/dev/null || true
+    kill -TERM "$pid" 2>/dev/null || true
+    for _ in $(seq 1 20); do
+      if ! kill -0 "$pid" 2>/dev/null; then
+        break
+      fi
+      sleep 0.5
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+      kill -9 "$pid" 2>/dev/null || true
+    fi
+    rm -f "$PROD_PID_FILE"
+    stopped=1
+  else
+    rm -f "$PROD_PID_FILE"
+  fi
+  if [ "$stopped" -eq 1 ]; then
     echo "prod: stopped"
   else
     echo "prod: not running"
@@ -200,14 +201,10 @@ prod_stop() {
 }
 
 prod_status() {
-  if [ "$(uname -s)" != "Darwin" ]; then
-    echo "prod: (run on macOS to check launchd status)"
-    return 0
-  fi
-  if prod_is_loaded; then
-    local pid
-    pid="$(launchctl print "gui/$(id -u)/$LAUNCH_LABEL" 2>/dev/null | awk '/pid =/{print $3; exit}')"
-    echo "prod: RUNNING (PID ${pid:-starting}, label: $LAUNCH_LABEL)"
+  if pid="$(prod_pid)"; then
+    echo "prod: RUNNING (PID $pid)"
+  elif prod_is_launchd_loaded; then
+    echo "prod: RUNNING (via launchd: $LAUNCH_LABEL)"
   else
     echo "prod: STOPPED"
   fi
