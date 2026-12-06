@@ -324,12 +324,11 @@ def read_dss_metadata(xml_file_path):
 
 
 def is_already_transcribed_in_xml(metadata):
-    """Returns True if Olympus already marked this dictation completed."""
-    if metadata.get("transcription_completed"):
-        return True
-    if metadata.get("status") == "3":
-        return True
-    return False
+    """Returns True if Olympus already recorded a <transcription_completed>
+    timestamp. Note: <status>3</status> with <process>0</process> means
+    'dictation finished, awaiting transcription', so we must NOT skip on
+    status=='3' alone."""
+    return bool(metadata.get("transcription_completed"))
 
 
 _EMPTY_TRANSCRIPTION_COMPLETED_RE = re.compile(

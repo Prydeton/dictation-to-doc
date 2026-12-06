@@ -172,14 +172,16 @@ class TestDictationPipeline(unittest.TestCase):
         self.assertEqual(d.clean_comment_patient_name("Jane Citizen"), "Jane Citizen")
         self.assertEqual(d.clean_comment_patient_name(""), "")
 
-    def test_already_transcribed_xml_is_skipped(self):
+    def test_already_transcribed_xml_is_skipped_but_new_status_3_is_processed(self):
         with tempfile.TemporaryDirectory() as tmp:
             in_dir = os.path.join(tmp, "in")
             out_dir = os.path.join(tmp, "out")
             db_path = os.path.join(tmp, "state.db")
 
-            wav1, xml1 = write_pair(in_dir, "DONE1", guid="GUID-DONE-1", status="3")
-            wav2, xml2 = write_pair(in_dir, "DONE2", guid="GUID-DONE-2", completed="2026-12-06T09:10:00.000")
+            # New untouched Olympus dictation: process=0, status=3, completed="" -> MUST transcribe
+            wav_new, xml_new = write_pair(in_dir, "NEW_DICT", guid="GUID-NEW-1", status="3", completed="")
+            # Completed Olympus dictation: completed timestamp present -> MUST skip
+            wav_done, xml_done = write_pair(in_dir, "DONE2", guid="GUID-DONE-2", status="3", completed="2026-12-06T09:10:00.000")
 
             cfg = d.RuntimeConfig(
                 input_dir=in_dir, output_dir=out_dir, archive_dir=os.path.join(tmp, "arc"),
@@ -191,9 +193,9 @@ class TestDictationPipeline(unittest.TestCase):
             store = StateStore(db_path)
             whisper = FakeWhisper()
 
-            self.assertFalse(d.process_pair(wav1, xml1, config=cfg, state_store=store, whisper_engine=whisper, wait_fn=lambda _: True))
-            self.assertFalse(d.process_pair(wav2, xml2, config=cfg, state_store=store, whisper_engine=whisper, wait_fn=lambda _: True))
-            self.assertEqual(whisper.calls, 0)
+            self.assertTrue(d.process_pair(wav_new, xml_new, config=cfg, state_store=store, whisper_engine=whisper, wait_fn=lambda _: True))
+            self.assertFalse(d.process_pair(wav_done, xml_done, config=cfg, state_store=store, whisper_engine=whisper, wait_fn=lambda _: True))
+            self.assertEqual(whisper.calls, 1)
 
     def test_state_store_stops_retrying_after_max_attempts(self):
         with tempfile.TemporaryDirectory() as tmp:
