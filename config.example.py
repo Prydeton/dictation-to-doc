@@ -13,9 +13,15 @@ OUTPUT_DIRECTORY = "/Volumes/Volume_1/Transcribed Dictations"
 # Subfolders inside INPUT_DIRECTORY to never scan.
 EXCLUDE_DIRECTORIES = ["Finished", "Repository"]
 
-# Safety guard: when True, INPUT_DIRECTORY is strictly read-only.
-# No .wav or .wav.xml files are ever moved, renamed, deleted, or modified.
+# Safety guard: when True, INPUT_DIRECTORY files are never moved or deleted.
 READ_ONLY_INPUTS = True
+
+# Link the generated .txt back into the Olympus .wav.xml <linked_item> so it
+# appears in the Olympus GUI "Document" column (only fills empty <linked_item>,
+# leaves everything else in the XML byte-for-byte identical).
+LINK_DOCUMENT_IN_XML = False
+LINKED_DOCUMENT_BASE_PATH = r"\\192.168.0.32\Volume_1\Transcribed Dictations"
+# LINKED_DOCUMENT_BASE_PATH = r"Z:\Transcribed Dictations"
 
 # Only used if READ_ONLY_INPUTS = False:
 # ARCHIVE_DIRECTORY = "/path/to/archive"

@@ -24,6 +24,12 @@ SAMPLE_XML_TEMPLATE = """<?xml version="1.0" encoding="UTF-8"?>
     </dictation_status>
     <guid>{guid}</guid>
     <job_number>9001</job_number>
+    <linked_item>
+      <path>
+      </path>
+      <name>
+      </name>
+    </linked_item>
     <optional_header>
       <comment>{patient_name}</comment>
     </optional_header>
@@ -95,6 +101,8 @@ class TestDictationPipeline(unittest.TestCase):
                 archive_dir=os.path.join(tmp, "archive"),
                 exclude_dirs=("Finished", "Repository"),
                 read_only_inputs=True,
+                link_document_in_xml=False,
+                linked_document_base_path="",
                 speech_to_text_model="large-v3",
                 editor_model="gemma4:12b",
                 edit_letter_with_ollama=False,
@@ -186,6 +194,7 @@ class TestDictationPipeline(unittest.TestCase):
             cfg = d.RuntimeConfig(
                 input_dir=in_dir, output_dir=out_dir, archive_dir=os.path.join(tmp, "arc"),
                 exclude_dirs=("Finished", "Repository"), read_only_inputs=True,
+                link_document_in_xml=False, linked_document_base_path="",
                 speech_to_text_model="large-v3", editor_model="gemma4:12b",
                 edit_letter_with_ollama=False, poll_interval_seconds=5,
                 state_db_path=db_path, log_filename="test.log", local_mode=True,
@@ -249,6 +258,75 @@ class TestDictationPipeline(unittest.TestCase):
             path_or_hf_repo="mlx-community/whisper-large-v3-turbo",
             initial_prompt="Ophthalmology",
         )
+
+    def test_link_dss_document_updates_only_empty_linked_item_preserving_bom_and_crlf(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            in_dir = os.path.join(tmp, "Dictation Shared")
+            out_dir = os.path.join(tmp, "Transcribed Dictations")
+            db_path = os.path.join(tmp, "state.db")
+
+            wav_path, xml_path = write_pair(os.path.join(in_dir, "Ian"), "IAN 0500", guid="GUID-LINK-1")
+            # Rewrite XML with UTF-8 BOM + CRLF just like Olympus DSS Player Pro R5
+            with open(xml_path, "r", encoding="utf-8") as f:
+                xml_str = f.read().replace("\n", "\r\n")
+            original_bytes = b"\xef\xbb\xbf" + xml_str.encode("utf-8")
+            with open(xml_path, "wb") as f:
+                f.write(original_bytes)
+
+            cfg = d.RuntimeConfig(
+                input_dir=in_dir,
+                output_dir=out_dir,
+                archive_dir=os.path.join(tmp, "archive"),
+                exclude_dirs=("Finished", "Repository"),
+                read_only_inputs=True,
+                link_document_in_xml=True,
+                linked_document_base_path=r"\\192.168.0.32\Volume_1\Transcribed Dictations",
+                speech_to_text_model="large-v3",
+                editor_model="gemma4:12b",
+                edit_letter_with_ollama=False,
+                poll_interval_seconds=5,
+                state_db_path=db_path,
+                log_filename="test.log",
+                local_mode=False,
+            )
+            store = StateStore(db_path)
+            whisper = FakeWhisper()
+
+            self.assertTrue(
+                d.process_pair(
+                    wav_path, xml_path,
+                    config=cfg, state_store=store, whisper_engine=whisper,
+                    wait_fn=lambda _: True,
+                )
+            )
+
+            # Both original files still exist in place (never moved/deleted).
+            self.assertTrue(os.path.isfile(wav_path))
+            self.assertTrue(os.path.isfile(xml_path))
+
+            with open(xml_path, "rb") as f:
+                updated_bytes = f.read()
+
+            # BOM and CRLF preserved; exact <path> and <name> populated.
+            self.assertTrue(updated_bytes.startswith(b"\xef\xbb\xbf"))
+            self.assertIn(b"\r\n", updated_bytes)
+            import xml.etree.ElementTree as ET
+            root = ET.fromstring(updated_bytes)
+            self.assertEqual(
+                root.findtext("./dictation/linked_item/path"),
+                r"\\192.168.0.32\Volume_1\Transcribed Dictations\Ian",
+            )
+            self.assertEqual(
+                root.findtext("./dictation/linked_item/name"),
+                "IAN 0500.txt",
+            )
+
+            # Calling link_dss_document again refuses to overwrite an already-populated <linked_item>.
+            self.assertFalse(
+                d.link_dss_document(xml_path, r"\\other\path", "OTHER.txt")
+            )
+            with open(xml_path, "rb") as f:
+                self.assertEqual(f.read(), updated_bytes)
 
 
 if __name__ == "__main__":

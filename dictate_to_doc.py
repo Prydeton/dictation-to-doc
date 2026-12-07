@@ -9,6 +9,7 @@ import signal
 import threading
 import time
 import xml.etree.ElementTree as ET
+from xml.sax.saxutils import escape as xml_escape
 from dataclasses import dataclass
 from datetime import datetime
 from logging.handlers import TimedRotatingFileHandler
@@ -87,6 +88,8 @@ class RuntimeConfig:
     archive_dir: str
     exclude_dirs: tuple
     read_only_inputs: bool
+    link_document_in_xml: bool
+    linked_document_base_path: str
     speech_to_text_model: str
     editor_model: str
     edit_letter_with_ollama: bool
@@ -126,6 +129,8 @@ def load_runtime_config(local_mode=False):
             archive_dir=os.path.join(BASE_DIR, "archive"),
             exclude_dirs=tuple(DEFAULT_EXCLUDE_DIRECTORIES),
             read_only_inputs=True,
+            link_document_in_xml=False,
+            linked_document_base_path="",
             speech_to_text_model=speech_model,
             editor_model=editor_model,
             edit_letter_with_ollama=edit_with_ollama,
@@ -139,8 +144,10 @@ def load_runtime_config(local_mode=False):
     output_dir = os.path.abspath(get("OUTPUT_DIRECTORY", os.path.join(BASE_DIR, "outputs")))
     archive_dir = os.path.abspath(get("ARCHIVE_DIRECTORY", os.path.join(BASE_DIR, "archive")))
     exclude_dirs = tuple(get("EXCLUDE_DIRECTORIES", DEFAULT_EXCLUDE_DIRECTORIES))
-    # Default True: never move or modify live clinic files unless explicitly opted out.
+    # Default True: never move or delete live clinic files unless explicitly opted out.
     read_only_inputs = bool(get("READ_ONLY_INPUTS", True))
+    link_document_in_xml = bool(get("LINK_DOCUMENT_IN_XML", False))
+    linked_document_base_path = str(get("LINKED_DOCUMENT_BASE_PATH", "") or "").strip()
 
     return RuntimeConfig(
         input_dir=input_dir,
@@ -148,6 +155,8 @@ def load_runtime_config(local_mode=False):
         archive_dir=archive_dir,
         exclude_dirs=exclude_dirs,
         read_only_inputs=read_only_inputs,
+        link_document_in_xml=link_document_in_xml,
+        linked_document_base_path=linked_document_base_path,
         speech_to_text_model=speech_model,
         editor_model=editor_model,
         edit_letter_with_ollama=edit_with_ollama,
@@ -331,6 +340,78 @@ def is_already_transcribed_in_xml(metadata):
     return bool(metadata.get("transcription_completed"))
 
 
+_EMPTY_LINKED_ITEM_RE = re.compile(
+    rb"(<linked_item>)(?P<ws1>\s*)"
+    rb"(?:<path>\s*</path>|<path\s*/>)(?P<ws2>\s*)"
+    rb"(?:<name>\s*</name>|<name\s*/>)(?P<ws3>\s*)"
+    rb"(</linked_item>)"
+)
+
+
+def build_windows_linked_dir(base_windows_path, wav_path, input_dir):
+    """Builds the Windows directory path for <linked_item><path>, mirroring
+    any subfolder under `input_dir` using backslashes."""
+    base = base_windows_path.rstrip("\\/")
+    rel_dir = os.path.dirname(os.path.relpath(wav_path, input_dir))
+    if not rel_dir or rel_dir == ".":
+        return base
+    win_rel = rel_dir.replace("/", "\\").strip("\\")
+    return f"{base}\\{win_rel}"
+
+
+def link_dss_document(xml_file_path, windows_dir_path, doc_filename):
+    """Surgically fills an empty <linked_item> block in an Olympus .wav.xml
+    so the transcribed document appears in the Olympus GUI 'Document' column.
+
+    Leaves every other byte of the XML (including UTF-8 BOM, CRLF line endings,
+    and all other elements) byte-for-byte identical. If <linked_item> is missing,
+    already populated, or ambiguous, the file is left untouched.
+    """
+    with open(xml_file_path, "rb") as f:
+        original = f.read()
+
+    matches = list(_EMPTY_LINKED_ITEM_RE.finditer(original))
+    if len(matches) != 1:
+        logger.info(
+            f"Not linking {os.path.basename(xml_file_path)}: <linked_item> "
+            f"is missing, already populated, or ambiguous; XML left unchanged."
+        )
+        return False
+
+    m = matches[0]
+    escaped_path = xml_escape(windows_dir_path).encode("utf-8")
+    escaped_name = xml_escape(doc_filename).encode("utf-8")
+    replacement = (
+        m.group(1)
+        + m.group("ws1")
+        + b"<path>" + escaped_path + b"</path>"
+        + m.group("ws2")
+        + b"<name>" + escaped_name + b"</name>"
+        + m.group("ws3")
+        + m.group(5)
+    )
+    updated = original[:m.start()] + replacement + original[m.end():]
+
+    # Safety checks: must remain valid XML, and swapping back must reproduce original byte-for-byte.
+    ET.fromstring(updated)
+    if updated.replace(replacement, m.group(0), 1) != original:
+        raise RuntimeError("XML edit would change more than <linked_item>; aborting")
+
+    temp_path = xml_file_path + ".tmp"
+    try:
+        with open(temp_path, "wb") as f:
+            f.write(updated)
+        os.replace(temp_path, xml_file_path)
+    except Exception:
+        try:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+        except OSError:
+            pass
+        raise
+    return True
+
+
 _EMPTY_TRANSCRIPTION_COMPLETED_RE = re.compile(
     rb"<transcription_completed>\s*</transcription_completed>|<transcription_completed\s*/>"
 )
@@ -455,8 +536,25 @@ def process_pair(wav_path, xml_path, *, config, state_store, whisper_engine, wai
     """
     try:
         metadata = read_dss_metadata(xml_path)
-    except (ET.ParseError, OSError):
-        logger.exception(f"Could not parse {os.path.basename(xml_path)}; skipping.")
+    except FileNotFoundError:
+        logger.info(f"{os.path.basename(xml_path)} was moved/removed before processing; skipping.")
+        return False
+    except ET.ParseError:
+        # Olympus may have been mid-write; wait briefly for stability and retry once.
+        if wait_fn(xml_path):
+            try:
+                metadata = read_dss_metadata(xml_path)
+            except FileNotFoundError:
+                logger.info(f"{os.path.basename(xml_path)} was moved/removed before processing; skipping.")
+                return False
+            except (ET.ParseError, OSError) as e:
+                logger.warning(f"Could not parse {os.path.basename(xml_path)} ({e}); will retry on next poll.")
+                return False
+        else:
+            logger.warning(f"{os.path.basename(xml_path)} not ready to parse; will retry on next poll.")
+            return False
+    except OSError as e:
+        logger.warning(f"Could not read {os.path.basename(xml_path)} ({e}); skipping.")
         return False
 
     if is_already_transcribed_in_xml(metadata):
@@ -579,7 +677,20 @@ def process_pair(wav_path, xml_path, *, config, state_store, whisper_engine, wai
             editor_seconds=editor_seconds,
         )
 
-        # Strict read-only guard: never touch source files unless READ_ONLY_INPUTS = False.
+        # Optional Phase 2: link the generated .txt back into Olympus's <linked_item>
+        # (only touches an empty <linked_item>; never moves or deletes the XML).
+        linked_note = ""
+        if config.link_document_in_xml and config.linked_document_base_path:
+            win_dir = build_windows_linked_dir(config.linked_document_base_path, wav_path, config.input_dir)
+            try:
+                if link_dss_document(xml_path, win_dir, f"{output_basename}.txt"):
+                    linked_note = f", linked in XML -> {win_dir}\\{output_basename}.txt"
+            except FileNotFoundError:
+                logger.info(f"{os.path.basename(xml_path)} was moved before linking; transcription still saved.")
+            except Exception:
+                logger.exception(f"Failed to link document in {os.path.basename(xml_path)} (file unchanged)")
+
+        # Strict read-only guard: never move/delete source files unless READ_ONLY_INPUTS = False.
         if not config.read_only_inputs:
             shutil.move(wav_path, archive_wav)
             shutil.move(xml_path, archive_xml)
@@ -589,7 +700,11 @@ def process_pair(wav_path, xml_path, *, config, state_store, whisper_engine, wai
                 except Exception:
                     logger.exception(f"Failed to mark {os.path.basename(archive_xml)} as transcribed (file unchanged)")
 
-        mode_note = "originals untouched (read-only)" if config.read_only_inputs else f"archived as {audio_label}"
+        mode_note = (
+            f"originals kept in place{linked_note}"
+            if config.read_only_inputs
+            else f"archived as {audio_label}"
+        )
         logger.info(f"Completed: {output_basename}.txt + report [{status}] ({mode_note})")
         return True
 
@@ -675,6 +790,7 @@ def main(argv=None):
     logger.info(f"Starting dictate_to_doc in {mode_label} mode")
     logger.info(f"  Input:       {config.input_dir} (read_only={config.read_only_inputs}, excluding={list(config.exclude_dirs)})")
     logger.info(f"  Output:      {config.output_dir}")
+    logger.info(f"  XML link:    enabled={config.link_document_in_xml}, base={config.linked_document_base_path or '(none)'}")
     logger.info(f"  State DB:    {config.state_db_path}")
     logger.info(f"  STT model:   {config.speech_to_text_model}")
     logger.info(f"  LLM model:   {config.editor_model} (enabled={config.edit_letter_with_ollama})")
