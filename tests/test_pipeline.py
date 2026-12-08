@@ -139,7 +139,7 @@ class TestDictationPipeline(unittest.TestCase):
             history = store.recent_transcriptions()
             self.assertEqual(len(history), 1)
             row = history[0]
-            self.assertEqual(row["dictation_key"], "GUID-RO-1")
+            self.assertTrue(row["dictation_key"].startswith("rec:IAN:2026-12-06T09:00:00.000:"))
             self.assertEqual(row["source_wav_path"], wav_path)
             self.assertEqual(row["source_filename"], "IAN 0100.wav")
             self.assertEqual(row["author_id"], "IAN")
@@ -149,7 +149,11 @@ class TestDictationPipeline(unittest.TestCase):
             self.assertEqual(row["stt_model"], "large-v3")
             self.assertIsNotNone(row["transcribed_at"])
 
-            # Second pass skips via <guid> without calling Whisper again.
+            # Second pass skips even if Olympus regenerates <guid> on the same recording!
+            with open(xml_path, "r", encoding="utf-8") as f:
+                xml_new_guid = f.read().replace("GUID-RO-1", "GUID-REGENERATED-999")
+            with open(xml_path, "w", encoding="utf-8") as f:
+                f.write(xml_new_guid)
             processed_again = d.process_pair(
                 wav_path, xml_path,
                 config=cfg, state_store=store, whisper_engine=whisper,

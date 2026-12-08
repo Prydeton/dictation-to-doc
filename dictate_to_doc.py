@@ -21,7 +21,7 @@ import requests
 import hardware_setup
 import letter_editor
 import letter_review
-from state_store import MAX_ATTEMPTS, StateStore, dictation_key
+from state_store import MAX_ATTEMPTS, StateStore, dictation_key, legacy_guid_key
 from transcript_formatter import format_transcript
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -561,7 +561,8 @@ def process_pair(wav_path, xml_path, *, config, state_store, whisper_engine, wai
         return False
 
     key = dictation_key(metadata, wav_path)
-    if state_store.should_skip(key):
+    old_guid = legacy_guid_key(metadata)
+    if state_store.should_skip(key) or (old_guid and state_store.should_skip(old_guid)):
         return False
 
     if not (wait_fn(xml_path) and wait_fn(wav_path)):
@@ -571,15 +572,19 @@ def process_pair(wav_path, xml_path, *, config, state_store, whisper_engine, wai
     # Re-read metadata after stability wait in case XML was still finishing.
     try:
         metadata = read_dss_metadata(xml_path)
-    except (ET.ParseError, OSError):
-        logger.exception(f"Could not re-read {os.path.basename(xml_path)}; skipping.")
+    except FileNotFoundError:
+        logger.info(f"{os.path.basename(xml_path)} was moved/removed before processing; skipping.")
+        return False
+    except (ET.ParseError, OSError) as e:
+        logger.warning(f"Could not re-read {os.path.basename(xml_path)} ({e}); skipping.")
         return False
 
     if is_already_transcribed_in_xml(metadata):
         return False
 
     key = dictation_key(metadata, wav_path)
-    if state_store.should_skip(key):
+    old_guid = legacy_guid_key(metadata)
+    if state_store.should_skip(key) or (old_guid and state_store.should_skip(old_guid)):
         return False
 
     rel_source = os.path.relpath(wav_path, config.input_dir)

@@ -311,6 +311,17 @@ show_logs() {
 
 # --- Dispatch ---
 
+# Guard: if 'prod' is invoked from the dev folder while a sibling
+# dictation-to-doc-prod folder exists, forward to prod so we never accidentally
+# start a second prod instance with a separate state.db.
+if [ "${1:-}" = "prod" ] && [ "$(basename "$PROJECT_DIR")" != "dictation-to-doc-prod" ]; then
+  SIBLING_PROD="$(dirname "$PROJECT_DIR")/dictation-to-doc-prod"
+  if [ -x "$SIBLING_PROD/ctl.sh" ]; then
+    echo "(forwarding to $SIBLING_PROD)"
+    exec "$SIBLING_PROD/ctl.sh" "$@"
+  fi
+fi
+
 case "${1:-}" in
   test)
     case "${2:-}" in

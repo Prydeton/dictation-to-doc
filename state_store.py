@@ -16,16 +16,32 @@ MAX_ATTEMPTS = 3
 
 
 def dictation_key(metadata, wav_path):
-    """Returns a stable unique key for a dictation."""
-    guid = (metadata.get("guid") or "").strip()
-    if guid:
-        return guid.upper()
+    """Returns a stable unique key for a recording.
+
+    Prefers (author_id, created_date, wav_size) over XML <guid>, because
+    Olympus DSS Player Pro can regenerate <guid> when it rewrites/rebuilds
+    a .wav.xml file for the same recording. Falls back to <guid> if
+    created_date is missing.
+    """
     try:
         size = os.path.getsize(wav_path)
     except OSError:
         size = 0
     created = (metadata.get("created_date") or "").strip()
+    author = (metadata.get("author_id") or "").strip().upper()
+    if created and size > 0:
+        return f"rec:{author}:{created}:{size}"
+    guid = (metadata.get("guid") or "").strip()
+    if guid:
+        return guid.upper()
     return f"fallback:{os.path.basename(wav_path)}:{size}:{created}"
+
+
+def legacy_guid_key(metadata):
+    """Returns the uppercase XML <guid> if present (for backwards compatibility
+    with existing state.db rows keyed by GUID)."""
+    guid = (metadata.get("guid") or "").strip()
+    return guid.upper() if guid else None
 
 
 class StateStore:
